@@ -8,10 +8,8 @@ namespace ArrivalMeetings;
 
 internal static class ParticipantController
 {
-    internal static bool CanOffer => !ParticipantExchange.Busy && Plugin.EnabledSetting.Value && !SerializationManager.loadingSave &&
-        Player.Instance != null && !Player.Instance.inCombat && DialogBox.Instance != null && DialogBox.Instance.isOpen &&
-        AccessTools.Field(typeof(DialogBox), "isNPCDIalog").GetValue(DialogBox.Instance) is true &&
-        NeuralNPC.currentActiveDialogNeuralNPC != null && !ManualTravel.Busy &&
+    internal static bool CanOffer => !ParticipantExchange.Busy && !ManualTravel.Busy && MeetingController.InDialogue &&
+        MeetingController.Participating(NeuralNPC.currentActiveDialogNeuralNPC) &&
         MeetingController.Participants().All(n => NeuralNPC.neuralNPCs.TryGetValue(n.npcName, out var registered) && registered == n);
 
     internal static bool CanEdit => CanOffer && !NeuralNPC.npcFunctionsBeingInvoked &&
@@ -25,14 +23,18 @@ internal static class ParticipantController
         NeuralNPC speaker = NeuralNPC.currentActiveDialogNeuralNPC;
         Vector2Int playerAt = Player.Instance.transform.GetVector2IntPosition();
         Vector2Int speakerAt = speaker.transform.GetVector2IntPosition();
-        return NeuralNPC.neuralNPCs.Values.Distinct()
-            .Where(n => MeetingController.EligibleCharacter(n) && !current.Contains(n))
-            .Where(n => WithinRange(n.transform.GetVector2IntPosition(), playerAt) || WithinRange(n.transform.GetVector2IntPosition(), speakerAt))
-            .Where(n => speaker.CanSeeTransform(n.transform))
-            .OrderBy(n => n.GetFinalName(), StringComparer.OrdinalIgnoreCase).ToList();
+        var nearby = new List<NeuralNPC>();
+        foreach (var npc in NeuralNPC.neuralNPCs.Values)
+        {
+            if (npc == null || current.Contains(npc) || !npc.isActiveAndEnabled) continue;
+            Vector2Int at = npc.transform.GetVector2IntPosition();
+            if (!WithinRange(at, playerAt) && !WithinRange(at, speakerAt)) continue;
+            if (MeetingController.EligibleCharacter(npc) && speaker.CanSeeTransform(npc.transform)) nearby.Add(npc);
+        }
+        return nearby.OrderBy(n => n.GetFinalName(), StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private static bool WithinRange(Vector2Int a, Vector2Int b) => Math.Abs(a.x - b.x) <= 2 && Math.Abs(a.y - b.y) <= 2;
+    private static bool WithinRange(Vector2Int a, Vector2Int b) => Math.Abs((long)a.x - b.x) <= 2 && Math.Abs((long)a.y - b.y) <= 2;
 
     internal static bool Apply(IReadOnlyList<NeuralNPC> original, IEnumerable<NeuralNPC> selection, out string message, bool exchange = false)
     {
@@ -43,13 +45,17 @@ internal static class ParticipantController
         List<NeuralNPC> removals = original.Except(desired).ToList();
         if (removals.Any(n => !MeetingController.EligibleCharacter(n)))
         { message = "A participant cannot leave this encounter right now."; return false; }
-        List<NeuralNPC> nearby = exchange ? ParticipantExchange.SelectedNearby : Nearby();
-        if (additions.Any(n => n == null || !nearby.Contains(n)))
-        { message = "A selected NPC is no longer nearby and visible. Open Participants again."; return false; }
+        if (additions.Count != 0)
+        {
+            List<NeuralNPC> nearby = exchange ? ParticipantExchange.SelectedNearby : Nearby();
+            if (additions.Any(n => n == null || !nearby.Contains(n)))
+            { message = "A selected NPC is no longer nearby and visible. Open Participants again."; return false; }
+        }
         if (additions.Count == 0 && removals.Count == 0) { message = "No participant changes."; return true; }
         if (desired.Count == 0)
         {
             DialogBox.Instance.EndDialog();
+            if (DialogBox.Instance.isOpen) { message = "This encounter cannot end yet."; return false; }
             message = "Conversation ended.";
             return true;
         }
@@ -68,11 +74,7 @@ internal static class ParticipantController
             catch (Exception ex)
             {
                 failed.Add(npc.GetFinalName());
-                if (!returning)
-                {
-                    try { npc.ReleaseLargeAssets(); }
-                    catch (Exception cleanup) { Plugin.Log.LogWarning("Participant portrait cleanup failed: " + cleanup); }
-                }
+                if (!returning) GuestLifecycle.ReleasePrepared(npc);
                 Plugin.Log.LogWarning("Could not add conversation participant " + npc.GetFinalName() + ": " + ex);
             }
         }
@@ -113,7 +115,6 @@ internal static class ParticipantController
         {
             AccessTools.Method(typeof(NeuralNPC), "DisplayMultiDialogText").Invoke(null,
                 new object?[] { NeuralNPC.currentActiveDialogNeuralNPC, null, text });
-            DialogBox.Instance.StopContinueOnlyMode();
         }
         else AccessTools.Method(typeof(NeuralNPC), "DisplayDialogText").Invoke(NeuralNPC.currentActiveDialogNeuralNPC, new object[] { text });
     }

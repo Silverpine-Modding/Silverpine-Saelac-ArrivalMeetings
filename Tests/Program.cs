@@ -13,6 +13,7 @@ NeuralNPC Make(NPCName id, string name, int x)
 {
     var npc = new NeuralNPC { npcName = id, Name = name };
     npc.transform.Position = new(x, 0);
+    npc.gameObject.Components[typeof(CustomNPCHandler)] = new CustomNPCHandler();
     npc.gameObject.Components[typeof(EntityMover)] = new EntityMover(npc);
     npc.gameObject.Components[typeof(NPCRoutineExecutor)] = new NPCRoutineExecutor();
     NeuralNPC.neuralNPCs[id] = npc;
@@ -67,11 +68,46 @@ Arrival Begin(NeuralNPC owner)
     return arrival;
 }
 
-Check(MeetingIntent.Mentions("Let's meet ALICE.", "Alice Vale", new[] { "Alice Vale" }), "unique first names are recognized");
-Check(!MeetingIntent.Mentions("malice", "Alice", new[] { "Alice" }), "name substrings do not count");
-Check(!MeetingIntent.Mentions("meet Alice", "Alice Vale", new[] { "Alice Vale", "Alice Reed" }), "ambiguous first names are excluded");
-Check(MeetingIntent.Mentions("meet Alice Vale", "Alice Vale", new[] { "Alice Vale", "Alice Reed" }), "full names disambiguate matching first names");
-Check(MeetingIntent.Mentions("Visit Élodie's shop", "Élodie", new[] { "Élodie" }), "Unicode and possessive name boundaries work");
+if (args.Length == 1 && args[0] == "--benchmark")
+{
+    var scene = World();
+    for (int i = 0; i < 250; i++) Make((NPCName)(100 + i), "Resident" + i + " Smith", 500);
+    var arrival = MeetingController.Begin(scene.owner, "Tavern")!;
+    for (int i = 0; i < 100; i++)
+    {
+        Plot.allPlots.Add(new() { bounds = new(i * 10, 0, 10, 10), owners = new() { (NPCName)(100 + i) } });
+        for (int j = 0; j < 100; j++) MapZone.Register(new(i * 10 + j % 10, j / 10), "Room " + i);
+    }
+    var islands = Enumerable.Range(0, 2000).Select(i => new Vector2Int(i * 2, 0)).ToArray();
+    Measure("Catalog, 10,000 tiles and 100 plots", () => TravelLocations.Snapshot().Count);
+    Measure("Formation, 2,000 isolated tiles", () => TravelLocations.Formation(islands, 4).Count);
+    Measure("Intent candidates, 253 NPCs", () => MeetingController.Candidates(arrival, true).Count);
+    return;
+
+    static void Measure(string name, Func<int> run)
+    {
+        int expected = run();
+        var samples = new List<(double ms, long bytes)>();
+        for (int i = 0; i < 7; i++)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            if (run() != expected) throw new InvalidOperationException("Unstable benchmark result.");
+            samples.Add((watch.Elapsed.TotalMilliseconds, GC.GetAllocatedBytesForCurrentThread() - start));
+        }
+        var median = samples.OrderBy(s => s.ms).ElementAt(3);
+        Console.WriteLine($"{name} | {median.ms:F3} ms | {median.bytes:N0} bytes | result {expected}");
+    }
+}
+
+var names = new MeetingIntent.NameIndex(new[] { "Alice Vale", "Élodie", "Alex", "Alex Reed", "Alex Vale", "Bob", "BOB" });
+Check(names.Mentions("Let's meet ALICE.", "Alice Vale"), "unique first names are recognized");
+Check(!names.Mentions("malice", "Alice Vale"), "name substrings do not count");
+Check(!names.Mentions("Alex", "Alex Vale"), "ambiguous first names are excluded");
+Check(names.Mentions("Visit Alex Vale", "Alex Vale"), "full names disambiguate matching first names");
+Check(names.Mentions("Visit Élodie's shop", "Élodie"), "Unicode and possessive name boundaries work");
+Check(!names.Mentions("Visit Alex Vale", "Alex") && !names.Mentions("Bob", "Bob"), "ambiguous single names and duplicate full names do not auto-invite the wrong guest");
+Check(names.Mentions("malice, then Alice.", "Alice Vale"), "a later standalone name matches after a rejected substring");
 Check(MeetingIntent.ParseSelection("MEET: 2, 1, 2", 3, 3).SequenceEqual(new[] { 1, 0 }), "strict model IDs are deduplicated");
 foreach (string output in new[] { "NONE", "We should MEET: 1", "MEET: 0", "MEET: 9", "MEET: 1, 9", "MEET: 1.5", "MEET: -1", "MEET: 99999999999999", "MEET: 1\nbring everyone", "```MEET: 1```", "" })
     Check(MeetingIntent.ParseSelection(output, 3, 3).Length == 0, "invalid or empty selection has no fallback: " + output.Replace('\n', ' '));
@@ -221,6 +257,7 @@ Check(MeetingController.AddGuests(a, new[] { world.alice }) == 0 && world.alice.
 
 await TravelChecks.Run(Check, World);
 await ParticipantChecks.Run(Check, World);
+await AuditChecks.Run(Check, World);
 
 // Inspect the real game DLL too: stubs cannot prove compatibility of private reflection hooks.
 if (args.Length != 1) throw new ArgumentException("Pass the Silverpine root directory.");
@@ -229,11 +266,14 @@ using var native = AssemblyDefinition.ReadAssembly(Path.Combine(game, "Silverpin
 TypeDefinition Type(string name) => native.MainModule.Types.Single(t => t.Name == name);
 foreach (var hook in new[] { ("NPCFunction_ChangeLocation", "InnerInvoke", 2), ("NeuralNPC", "TriggerDialog", 1),
     ("NeuralNPC", "TriggerMultiDialog", 3), ("NeuralNPC", "OnInputCallback", 1), ("DialogBox", "CloseBox", 0),
+    ("DialogBox", "Update", 0), ("DialogBox", "SendInput", 0), ("DialogBox", "DrawUpperButtons", 1),
     ("DialogBox", "DisplayText", 4), ("DialogBox", "SetTalkAllowedState", 1), ("SerializationManager", "Load", 1) })
     Check(Type(hook.Item1).Methods.Any(m => m.Name == hook.Item2 && m.Parameters.Count == hook.Item3), "native patch signature exists: " + hook.Item1 + "." + hook.Item2);
 Check(Type("NPCFunction_ChangeLocation").Methods.Single(m => m.Name == "InnerInvoke").ReturnType.FullName == "System.Threading.Tasks.Task", "location hook returns an awaitable Task");
 foreach (string field in new[] { "dialogSprite", "expressionSprites", "preDialogVisualDirection", "preDialogRelationshipLevel", "dialogTimeBias", "currentExpression", "OnBeforeDialogBegins", "lastTalkedToPlayerTurnCount", "metBefore" })
     Check(Type("NeuralNPC").Fields.Any(f => f.Name == field), "native guest lifecycle field exists: " + field);
+foreach (var field in new[] { "inputField", "inputCallback", "endDialogQueued" })
+    Check(Type("DialogBox").Fields.Any(f => f.Name == field), "native dialogue field exists: " + field);
 Check(Type("DialogBox").Fields.Any(f => f.Name == "lastUpperButtonOptions"), "native dialogue action snapshot exists");
 Check(Type("MapZone").Fields.Any(f => f.Name == "registered" && f.IsStatic), "native live location registry exists");
 Check(Type("Plot").Fields.Any(f => f.Name == "owners") && Type("Plot").Fields.Any(f => f.Name == "bounds"), "native property ownership and boundaries exist");
@@ -251,4 +291,4 @@ Check(Type("DialogBox").Methods.Any(m => m.Name == "StartContinueOnlyMode" && m.
     Type("DialogBox").Methods.Any(m => m.Name == "StopContinueOnlyMode" && m.Parameters.Count == 0), "native Continue and Interrupt integration points exist");
 Check(Type("GenericListUI").Fields.Any(f => f.Name == "instanceRoot" && f.FieldType.FullName == "UnityEngine.GameObject"),
     "shared list content root used to scope the debug X suppression exists");
-Console.WriteLine($"{passed} checks passed. Unity rendering, live model intent quality, and live dialogue transitions still require an in-game smoke test.");
+Console.WriteLine($"{passed} checks passed. This harness uses simulated controls and fixed replies. It checks signatures against the installed game.");

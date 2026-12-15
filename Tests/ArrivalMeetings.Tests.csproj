@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\MeetingIntent.cs" Link="MeetingIntent.cs" />
+    <Compile Include="..\MeetingPicker.cs" Link="MeetingPicker.cs" />
     <Compile Include="..\MeetingController.cs" Link="MeetingController.cs" />
     <Compile Include="..\TravelLocations.cs" Link="TravelLocations.cs" />
     <Compile Include="..\ManualTravel.cs" Link="ManualTravel.cs" />

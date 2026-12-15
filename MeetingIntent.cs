@@ -8,24 +8,63 @@ namespace ArrivalMeetings;
 // Kept independent of Unity so ambiguous names and model output can be tested.
 internal static class MeetingIntent
 {
-    internal static bool Mentions(string text, string name, IReadOnlyList<string> allNames)
+    // Build once per candidate scan. Duplicate names (including the player's)
+    // cannot safely identify one NPC by a mention alone.
+    internal sealed class NameIndex
     {
-        if (string.IsNullOrWhiteSpace(name)) return false;
-        if (ContainsName(text, name.Trim())) return true;
-        string first = name.Trim().Split(' ')[0];
-        return first.Length >= 3 && allNames.Count(n =>
-            n.Trim().Split(' ')[0].Equals(first, StringComparison.OrdinalIgnoreCase)) == 1
-            && ContainsName(text, first);
+        private readonly Dictionary<string, int> firstNames = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> ambiguous = new(StringComparer.OrdinalIgnoreCase);
+
+        internal NameIndex(IEnumerable<string> allNames)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in allNames)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string name = raw.Trim();
+                if (!names.Add(name)) ambiguous.Add(name);
+                string first = First(name);
+                firstNames.TryGetValue(first, out int count);
+                firstNames[first] = count + 1;
+            }
+        }
+
+        private static string First(string name)
+        {
+            int space = name.IndexOf(' ');
+            return space < 0 ? name : name.Substring(0, space);
+        }
+
+        internal bool Mentions(string text, string name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrEmpty(text)) return false;
+            name = name.Trim();
+            if (ambiguous.Contains(name)) return false;
+            string first = First(name);
+            bool unique = firstNames.TryGetValue(first, out int count) && count == 1;
+            if (name.Length == first.Length) return unique && ContainsName(text, name);
+            return ContainsName(text, name) || (unique && first.Length >= 3 && ContainsName(text, first));
+        }
     }
 
-    private static bool ContainsName(string text, string name) => Regex.IsMatch(text,
-        @"(?<![\p{L}\p{N}_])" + Regex.Escape(name) + @"(?![\p{L}\p{N}_])",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static bool Word(char c) => char.IsLetter(c) || char.IsNumber(c) || c == '_';
+
+    private static bool ContainsName(string text, string name)
+    {
+        int start = 0;
+        while ((start = text.IndexOf(name, start, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            int end = start + name.Length;
+            if ((start == 0 || !Word(text[start - 1])) && (end == text.Length || !Word(text[end]))) return true;
+            start++;
+        }
+        return false;
+    }
 
     internal static int[] ParseSelection(string? answer, int candidateCount, int maximum)
     {
         string text = (answer ?? "").Trim();
-        if (text.Equals("NONE", StringComparison.OrdinalIgnoreCase)) return Array.Empty<int>();
+        if (text.Length > 512 || maximum <= 0 || candidateCount <= 0 || text.Equals("NONE", StringComparison.OrdinalIgnoreCase)) return Array.Empty<int>();
         // No fuzzy matching, substring extraction, or random fallback for malformed answers.
         if (!Regex.IsMatch(text, @"\AMEET: *[1-9][0-9]*(?: *, *[1-9][0-9]*)*\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return Array.Empty<int>();

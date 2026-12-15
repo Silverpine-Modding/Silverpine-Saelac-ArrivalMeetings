@@ -12,7 +12,7 @@ namespace ArrivalMeetings
         internal static TestLog Log = new();
     }
     internal class TestLog { public void LogInfo(object value) { } public void LogWarning(object value) { } }
-    internal static class MeetingPicker { internal static void Clear() { } }
+
 }
 namespace BepInEx.Bootstrap { public static class Chainloader { public static Dictionary<string, object> PluginInfos = new(); } }
 namespace HarmonyLib
@@ -30,7 +30,10 @@ namespace UnityEngine
     public record struct Vector2Int(int x, int y);
     public record struct Vector3Int(int x, int y, int z);
     public record struct BoundsInt(int x, int y, int width, int height)
-    { public bool Contains(Vector3Int point) => point.x >= x && point.x < x + width && point.y >= y && point.y < y + height; }
+    {
+        public int xMin => x; public int yMin => y;
+        public int xMax => x + width; public int yMax => y + height;
+        public bool Contains(Vector3Int point) => point.x >= x && point.x < x + width && point.y >= y && point.y < y + height; }
     public static class Time { public static float realtimeSinceStartup => (float)(DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds; }
     public class Sprite { }
     public class Scene { public bool IsValid() => true; }
@@ -63,6 +66,7 @@ namespace UnityEngine
 }
 public enum NPCName { None = -1, Owner, Alice, Bob, Carol, Acacia, Extra }
 public enum SpeakerType { NPC, Player, System, NewDialogMarker }
+public class CustomNPCHandler { }
 public class NeuralNPC : MonoBehaviour
 {
     public static Dictionary<NPCName, NeuralNPC> neuralNPCs = new();
@@ -117,31 +121,40 @@ public static class DialogExtensions
 }
 public class Player : MonoBehaviour
 { public static Player Instance = new(); public bool inCombat; public string playerName = "Player"; public EntityMover entityMover; public Player() { entityMover = new(this); } }
+namespace TMPro { public class TMP_InputField { public string text = ""; } }
 public class DialogBox
 {
-    public static DialogBox Instance = new(); public bool isOpen = true, isAnimatingText;
+    public static DialogBox Instance = new(); public bool isOpen = true, isAnimatingText, endDialogQueued;
     private bool isNPCDIalog = true;
     public bool TalkAllowed = true;
     public enum SpriteSwitchMode { Normal, Instant }
     public string Text = "";
-    public Action<string>? Input;
+    private Action<string>? inputCallback;
+    public Action<string>? Input { get => inputCallback; set => inputCallback = value; }
     public List<DialogOption> Options = new();
-    public int Ends;
+    private List<UpperButtonOption> lastUpperButtonOptions = new();
+    private void DrawUpperButtons(List<UpperButtonOption> buttons) => lastUpperButtonOptions = new(buttons);
+    public int Ends, Displays;
+    public List<UpperButtonOption> Buttons => lastUpperButtonOptions;
+    public TMPro.TMP_InputField inputField = new();
+    public void SendInput() { if (ArrivalMeetings.ParticipantExchange.HandleInput(this)) return; Input?.Invoke(inputField.text); }
     public bool ContinueMode, NativeText, AutoFinishAnimation = true;
     private Action? finished;
     public void SetNotificationMode() => isNPCDIalog = false;
     public void DisplayText(string text, Action<string> input, List<UpperButtonOption> buttons, Action? finishedAnimatingCallback = null)
     {
         ArrivalMeetings.ParticipantExchange.ConfigureDisplay(this, ref input, ref finishedAnimatingCallback);
+        Displays++; DrawUpperButtons(buttons);
         Text = text; Input = input; Options.Clear(); NativeText = true; isAnimatingText = true;
+        ArrivalMeetings.MeetingPicker.Remember(this, text);
         finished = finishedAnimatingCallback;
         if (AutoFinishAnimation) FinishAnimation();
     }
     public void FinishAnimation() { isAnimatingText = false; var callback = finished; finished = null; callback?.Invoke(); }
     public void DisplayTextNoDialog(string text, params DialogOption[] options) { Text = text; Options = options.ToList(); NativeText = false; }
     public bool IsEndDialogAllowed(NeuralNPC npc) => !npc.Locked;
-    public void StartContinueOnlyMode() => ContinueMode = true;
-    public void StopContinueOnlyMode() { ContinueMode = false; ArrivalMeetings.ParticipantExchange.OnInterrupt(); }
+    public void StartContinueOnlyMode() { ContinueMode = true; ArrivalMeetings.MeetingPicker.SetContinuing(this); }
+    public void StopContinueOnlyMode() { ContinueMode = false; ArrivalMeetings.MeetingPicker.SetContinuing(null); inputField.text = ""; Input = s => NeuralNPC.OnMultiInputCallback(null, s); ArrivalMeetings.ParticipantExchange.OnInterrupt(); }
     public void SetTalkAllowedState(bool state) { TalkAllowed = state; }
     public void EndDialog()
     {
@@ -153,7 +166,7 @@ public class DialogBox
         ArrivalMeetings.MeetingController.Reset();
     }
 }
-public class UpperButtonOption { }
+public class UpperButtonOption { public string label = ""; }
 public class DialogOption(string label, Action callback, bool endDialog = true)
 { public string label = label; public Action callback = callback; }
 public static class SerializationManager { public static bool loadingSave; }
@@ -212,7 +225,8 @@ public class EntityMover(MonoBehaviour owner)
 {
     public int currentVisualDirection, Moves;
     public Func<Vector2Int, bool>? FailAt;
-    public void Teleport(Vector2Int p) { if (FailAt?.Invoke(p) == true) throw new Exception("Teleport failed"); Moves++; owner.transform.Position = p; }
+    public bool IgnoreMove;
+    public void Teleport(Vector2Int p) { if (IgnoreMove) return; if (FailAt?.Invoke(p) == true) throw new Exception("Teleport failed"); Moves++; owner.transform.Position = p; }
     public void TurnTowards(Vector2Int p) { }
 }
 public class NPCRoutine(string activity, string visible, string other, Vector2Int target, params object[] args)
@@ -265,5 +279,7 @@ public class CustomContentDefinition_PlayerCharacter
     public static Dictionary<string, CustomContentDefinition_PlayerCharacter> loaded = new();
     public class Assets { public Sprite dialogSprite = new(); public List<Sprite> expressionSprites = new(); }
     public Assets assets = new(); public Sprite? dialogNudeSprite; public bool Fail;
-    public void ClaimLargeAssets(GameObject owner) { if (Fail) throw new Exception("Artwork unavailable"); }
+    public int Claims;
+    public void ClaimLargeAssets(GameObject owner) { Claims++; if (Fail) throw new Exception("Artwork unavailable"); }
+    public void ReleaseLargeAssets(GameObject owner) => Claims--;
 }

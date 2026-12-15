@@ -13,6 +13,8 @@ internal sealed class TravelPlan
     internal List<Vector2Int> Positions = new();
     internal int Revision;
     internal Player Player = null!;
+    internal DialogBox Box = null!;
+    internal NeuralNPC Speaker = null!;
     internal Vector2Int Origin;
 }
 
@@ -31,13 +33,21 @@ internal static class ManualTravel
     internal static bool CanOffer => MeetingController.WorldReady && !Busy && !ParticipantExchange.Busy;
     internal static bool CanStart => CanOffer && !NeuralNPC.npcFunctionsBeingInvoked &&
         !DialogBox.Instance.isAnimatingText && !SaveUI.Instance.IsSavingBlocked() &&
-        MeetingController.Participants().All(n => n.GetComponent<EntityMover>() != null &&
-            n.GetComponent<NPCRoutineExecutor>()?.currentRoutine != null && DialogBox.Instance.IsEndDialogAllowed(n));
+        MeetingController.Participating(NeuralNPC.currentActiveDialogNeuralNPC) &&
+        MeetingController.Participants().All(CanTravel);
+
+    private static bool CanTravel(NeuralNPC npc) => MeetingController.HasName(npc) && npc.isActiveAndEnabled &&
+        NeuralNPC.neuralNPCs.TryGetValue(npc.npcName, out var registered) && registered == npc &&
+        npc.GetComponent<EntityMover>() != null && npc.GetComponent<NPCRoutineExecutor>()?.currentRoutine != null &&
+        DialogBox.Instance.IsEndDialogAllowed(npc);
+
+    internal static bool CanMeet(NeuralNPC guest, TravelDestination destination) =>
+        guest != null && !MeetingController.Participating(guest) && MeetingController.EligibleCharacter(guest) &&
+        (Plugin.BringAbsent.Value || destination.Contains(guest.transform.GetVector2IntPosition()));
 
     internal static List<NeuralNPC> GuestsFor(TravelDestination destination)
     {
-        var preview = new Arrival { Destination = destination.Zone, Travelers = MeetingController.Participants() };
-        return NeuralNPC.neuralNPCs.Values.Where(n => MeetingController.Eligible(n, preview))
+        return NeuralNPC.neuralNPCs.Values.Where(n => CanMeet(n, destination))
             .Distinct().OrderByDescending(n => destination.Owners.Contains(n.npcName))
             .ThenBy(n => n.GetFinalName(), StringComparer.OrdinalIgnoreCase).ToList();
     }
@@ -51,8 +61,7 @@ internal static class ManualTravel
         List<NeuralNPC> selected = guests.Distinct().ToList();
         if (selected.Count > Plugin.MaxGuests.Value)
         { error = "Select at most " + Plugin.MaxGuests.Value + " meeting guests."; return false; }
-        List<NeuralNPC> eligible = GuestsFor(destination);
-        if (selected.Any(n => n == null || !eligible.Contains(n)))
+        if (selected.Any(n => !CanMeet(n, destination)))
         { error = "A selected guest is no longer available. Review your guest selection."; return false; }
         List<NeuralNPC> travelers = MeetingController.Participants();
         int required = 1 + travelers.Count + selected.Count;
@@ -60,18 +69,20 @@ internal static class ManualTravel
         if (positions.Count != required)
         { error = "This location has no valid arrival tile. Choose another room."; return false; }
         plan = new TravelPlan { Destination = destination, Travelers = travelers, Guests = selected, Positions = positions,
-            Revision = MeetingController.ConversationRevision, Player = Player.Instance, Origin = Player.Instance.transform.GetVector2IntPosition() };
+            Revision = MeetingController.ConversationRevision, Player = Player.Instance, Box = DialogBox.Instance,
+            Speaker = NeuralNPC.currentActiveDialogNeuralNPC, Origin = Player.Instance.transform.GetVector2IntPosition() };
         error = "";
         return true;
     }
 
     private static bool Valid(TravelPlan plan) => MeetingController.WorldReady &&
         plan.Revision == MeetingController.ConversationRevision && plan.Player == Player.Instance &&
+        plan.Box == DialogBox.Instance && plan.Speaker == NeuralNPC.currentActiveDialogNeuralNPC &&
         plan.Travelers.SequenceEqual(MeetingController.Participants());
 
     internal static async Task<bool> Execute(TravelPlan plan)
     {
-        if (Busy || !Valid(plan) || plan.Player.transform.GetVector2IntPosition() != plan.Origin) return false;
+        if (!CanStart || !Valid(plan) || plan.Player.transform.GetVector2IntPosition() != plan.Origin) return false;
         Busy = true;
         SaveUI save = SaveUI.Instance;
         DialogBox box = DialogBox.Instance;
@@ -87,24 +98,33 @@ internal static class ManualTravel
             box.SetTalkAllowedState(false);
             if (screen != null) { faded = true; await Fade(screen, fadeIn: true); }
             if (!Valid(plan) || plan.Player.transform.GetVector2IntPosition() != plan.Origin ||
-                plan.Positions.Any(p => !TravelLocations.SafeTile(p, plan.Destination.Zone)))
+                !TravelLocations.StillValid(plan.Destination, plan.Positions))
                 throw new InvalidOperationException("The conversation or destination changed before travel completed.");
             // Recheck restrictions after the fade before making any world changes.
-            if (plan.Guests.Count > Plugin.MaxGuests.Value || plan.Travelers.Any(n => !box.IsEndDialogAllowed(n)) ||
-                plan.Guests.Any(n => !GuestsFor(plan.Destination).Contains(n)))
+            if (plan.Guests.Count > Plugin.MaxGuests.Value || plan.Travelers.Any(n => !CanTravel(n)) ||
+                plan.Guests.Any(n => !CanMeet(n, plan.Destination)))
                 throw new InvalidOperationException("A traveler or selected guest is no longer available.");
             NeuralNPC speaker = NeuralNPC.currentActiveDialogNeuralNPC;
             Arrival arrival = MeetingController.Begin(speaker, plan.Destination.Zone)
                 ?? throw new InvalidOperationException("The conversation is no longer available for travel.");
+            arrival.Room = plan.Destination;
             arrival.RequestedGuests = new List<NeuralNPC>(plan.Guests);
             arrival.GuestPositions = plan.Guests.Select((npc, i) => (npc, pos: plan.Positions[1 + plan.Travelers.Count + i]))
                 .ToDictionary(pair => pair.npc, pair => pair.pos);
             MoveParty(plan);
-            string message = "Location changed. " + arrival.PreviousZone + " -> " + arrival.Destination +
-                ". " + Player.Instance.playerName + " brought the conversation group here.";
-            foreach (var history in plan.Travelers.Select(n => n.dialogElements).Distinct()) history.AddToDialog(SpeakerType.System, message);
+            if (arrival.Before != plan.Positions[0])
+            {
+                string message = arrival.PreviousZone == arrival.Destination
+                    ? "The conversation group moved within " + arrival.Destination + "."
+                    : "Location changed. " + arrival.PreviousZone + " -> " + arrival.Destination +
+                        ". " + plan.Player.playerName + " brought the conversation group here.";
+                foreach (var history in plan.Travelers.Select(n => n.dialogElements).Distinct()) history.AddToDialog(SpeakerType.System, message);
+            }
             await MeetingController.AfterTravel(Task.CompletedTask, arrival);
-            MeetingController.Notify("Traveled to " + plan.Destination.Zone + (plan.Guests.Count == 0 ? ". No arrival meeting requested." : "."));
+            if (arrival.Added != plan.Guests.Count)
+                MeetingController.Notify("Traveled to " + plan.Destination.Zone + ". " + arrival.Added + " of " +
+                    plan.Guests.Count + " selected guests joined. Use Meet on arrival to try again.");
+            else if (plan.Guests.Count == 0) MeetingController.Notify("Traveled to " + plan.Destination.Zone + ". No arrival meeting requested.");
             return true;
         }
         catch (Exception ex)
@@ -140,12 +160,24 @@ internal static class ManualTravel
         var overrides = new Dictionary<NeuralNPC, NPCRoutine>();
         try
         {
-            plan.Player.entityMover.Teleport(plan.Positions[0]);
+            if (plan.Origin != plan.Positions[0]) plan.Player.entityMover.Teleport(plan.Positions[0]);
+            if (plan.Player.transform.GetVector2IntPosition() != plan.Positions[0])
+                throw new InvalidOperationException("The player did not reach the destination.");
             for (int i = 0; i < plan.Travelers.Count; i++)
             {
                 NeuralNPC npc = plan.Travelers[i];
                 Vector2Int position = plan.Positions[i + 1];
-                npc.GetComponent<EntityMover>().Teleport(position);
+                if (originals[npc] != position) npc.GetComponent<EntityMover>().Teleport(position);
+                if (npc.transform.GetVector2IntPosition() != position)
+                    throw new InvalidOperationException("A traveler did not reach the destination.");
+            }
+            if (!Valid(plan)) throw new InvalidOperationException("The conversation changed during movement.");
+            // A native override may end the previous routine permanently. Wait until
+            // all teleports have succeeded before changing anyone's schedule.
+            for (int i = 0; i < plan.Travelers.Count; i++)
+            {
+                NeuralNPC npc = plan.Travelers[i];
+                Vector2Int position = plan.Positions[i + 1];
                 string activity = "hanging out with " + plan.Player.playerName;
                 var routine = new NPCRoutine(activity, activity, activity, position,
                     new RoutineArgument_EndOverrideIf_Overridden(), new RoutineArgument_EndOverrideIf_AfterTurns(Plugin.StayTurns.Value));
@@ -154,6 +186,7 @@ internal static class ManualTravel
                 npc.GetComponent<EntityMover>().TurnTowards(plan.Positions[0]);
             }
             plan.Player.entityMover.TurnTowards(plan.Positions[1]);
+            if (!Valid(plan)) throw new InvalidOperationException("The conversation changed during travel.");
         }
         catch
         {
@@ -164,11 +197,16 @@ internal static class ManualTravel
                     var executor = npc.GetComponent<NPCRoutineExecutor>();
                     if (overrides.TryGetValue(npc, out var routine) &&
                         (executor.currentRoutine == routine || executor.preOverrideRoutines.Contains(routine))) executor.StopOverrideRoutine(routine);
+                }
+                catch (Exception ex) { Plugin.Log.LogWarning("Traveler routine rollback failed: " + ex); }
+                try
+                {
                     if (npc.transform.GetVector2IntPosition() != originals[npc]) npc.GetComponent<EntityMover>().Teleport(originals[npc]);
                 }
                 catch (Exception ex) { Plugin.Log.LogWarning("Traveler rollback failed: " + ex); }
             }
-            if (plan.Player.transform.GetVector2IntPosition() != plan.Origin) plan.Player.entityMover.Teleport(plan.Origin);
+            try { if (plan.Player.transform.GetVector2IntPosition() != plan.Origin) plan.Player.entityMover.Teleport(plan.Origin); }
+            catch (Exception ex) { Plugin.Log.LogWarning("Player rollback failed: " + ex); }
             throw;
         }
     }
@@ -184,5 +222,6 @@ internal static class ManualTravel
             if (Time.realtimeSinceStartup > deadline) throw new TimeoutException("The travel screen fade did not finish.");
             await Task.Yield();
         }
+        if (!done) throw new InvalidOperationException("The travel screen was replaced.");
     }
 }

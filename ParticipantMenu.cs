@@ -18,10 +18,15 @@ internal sealed class ParticipantMenu
     private readonly Vector2Int origin = Player.Instance.transform.GetVector2IntPosition();
     private readonly List<NeuralNPC> original = MeetingController.Participants();
     private readonly HashSet<NeuralNPC> selected;
+    private readonly List<NeuralNPC> choices;
     private readonly ListMenuChrome chrome = new();
     private int page;
 
-    private ParticipantMenu() => selected = new HashSet<NeuralNPC>(original);
+    private ParticipantMenu()
+    {
+        selected = new HashSet<NeuralNPC>(original);
+        choices = original.Concat(ParticipantController.Nearby()).ToList();
+    }
 
     internal static void Open()
     {
@@ -46,11 +51,18 @@ internal sealed class ParticipantMenu
         box == DialogBox.Instance && player == Player.Instance && player.transform.GetVector2IntPosition() == origin &&
         speaker == NeuralNPC.currentActiveDialogNeuralNPC && original.SequenceEqual(MeetingController.Participants());
 
-    private ListUIItem_Generic Row(string label, Action? action = null, string detail = "") => new(label, null!, detail,
-        action == null ? null! : () =>
+    private int drawVersion;
+    private ListUIItem_Generic Row(string label, Action? action = null, string detail = "")
+    {
+        int version = drawVersion + 1;
+        return new(label, null!, detail, action == null ? null! : () =>
         {
-            if (!Valid) { if (active == this) Cancel(); return; }
-            try { action(); }
+            if (version != drawVersion || active != this) return;
+            try
+            {
+                if (!Valid) { Cancel(); return; }
+                action();
+            }
             catch (Exception ex)
             {
                 Plugin.Log.LogWarning("Participant menu failed: " + ex);
@@ -58,13 +70,11 @@ internal sealed class ParticipantMenu
                 MeetingController.Notify("Could not complete the participant change. See the BepInEx log.");
             }
         });
+    }
 
     private void Show()
     {
         if (!Valid) { if (active == this) Cancel(); return; }
-        List<NeuralNPC> nearby = ParticipantController.Nearby();
-        List<NeuralNPC> choices = original.Concat(nearby).ToList();
-        selected.RemoveWhere(n => !choices.Contains(n));
         page = Math.Min(page, Math.Max(0, (choices.Count - 1) / PageSize));
         int adding = selected.Count(n => !original.Contains(n));
         int removing = original.Count(n => !selected.Contains(n));
@@ -76,15 +86,17 @@ internal sealed class ParticipantMenu
         };
         foreach (NeuralNPC npc in choices.Skip(page * PageSize).Take(PageSize))
         {
+            if (!MeetingController.HasName(npc)) { rows.Add(Row("NPC no longer available")); continue; }
             string detail = original.Contains(npc) ? (selected.Contains(npc) ? "Current participant" : "Will leave conversation") :
                 (selected.Contains(npc) ? "Will join conversation" : "Nearby and visible");
             rows.Add(Row((selected.Contains(npc) ? "[x] " : "[ ] ") + npc.GetFinalName(), () =>
             { if (!selected.Remove(npc)) selected.Add(npc); Show(); }, detail));
         }
-        if (nearby.Count == 0) rows.Add(Row("No other nearby visible NPCs."));
+        if (choices.Count == original.Count) rows.Add(Row("No other nearby visible NPCs."));
         if (page > 0) rows.Add(Row("Previous page", () => { page--; Show(); }));
         if ((page + 1) * PageSize < choices.Count) rows.Add(Row("Next page", () => { page++; Show(); }));
         rows.Add(Row("Cancel / return to conversation", () => Cancel()));
+        drawVersion++;
         drawing = true;
         try { list.Draw(rows); chrome.HideDebugClose(list); list.Open(); }
         finally { drawing = false; }
@@ -93,11 +105,16 @@ internal sealed class ParticipantMenu
     private async void Commit()
     {
         active = null;
-        list.Close();
-        chrome.Restore();
         try
         {
-            await ParticipantExchange.Start(original, selected);
+            try { list.Close(); }
+            finally { chrome.Restore(); }
+            await ParticipantExchange.Start(original, choices.Where(selected.Contains));
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning("Could not change participants: " + ex);
+            MeetingController.Notify("Participant changes stopped. See the BepInEx log.");
         }
         finally
         {
@@ -112,8 +129,8 @@ internal sealed class ParticipantMenu
         ParticipantMenu? menu = active;
         if (menu == null) return;
         active = null;
-        if (closeList && menu.list != null) menu.list.Close();
-        menu.chrome.Restore();
+        try { if (closeList && menu.list != null) menu.list.Close(); }
+        finally { menu.chrome.Restore(); }
         if (restoreConversation && menu.revision == MeetingController.ConversationRevision && menu.box == DialogBox.Instance &&
             menu.box.isOpen && !NeuralNPC.npcFunctionsBeingInvoked && !SaveUI.Instance.IsSavingBlocked()) menu.box.SetTalkAllowedState(true);
     }

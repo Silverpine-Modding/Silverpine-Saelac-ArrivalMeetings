@@ -1,32 +1,24 @@
-# Arrival Meetings 1.2.1
+# Arrival Meetings 1.2.2
 
-Arrival Meetings adds NPCs to an ongoing conversation after dialogue travel and
-provides a Travel action for choosing the destination and exact arrival guests.
+## Travel and meeting guests
 
-## Fixed in 1.2.1
+- Travel now honors an explicit invitation even when the group is already on the arrival tile. Characters can still share a single valid tile.
+- Rooms with the same name on different properties have separate guest lists when bringing absent NPCs is disabled. Named NPC Property transfers take precedence on managed tiles.
+- Travel rechecks ownership, guests, the active conversation and the destination after the fade. Failed moves trigger cleanup and the plugin reports partial guest arrivals.
+- Automatic invitations skip ambiguous names. If the original speaker stays behind, a traveler takes over the conversation.
 
-- Keep the Participants button and native list selection window. Hide Salt Extra Debug's leftover black X while Participants or Travel owns the list; Cancel remains available in the menu. Restore the debug control when another menu takes over.
-- Generate greetings and farewells through the native dialogue generator and display them as normal NPC turns with the game's portrait, formatting, animation, translation and Continue control.
-- Wait for the farewell to finish animating and for Continue before removing its speaker. Native Interrupt cancels remaining changes and keeps an NPC whose farewell has not been acknowledged.
-- Keep the final greeting visible when normal conversation resumes. Reject canceled or outdated speech and translation results.
+## Participants and dialogue
 
-## Added in 1.2.0
+- Continue acknowledges the NPC's greeting or farewell and preserves your unsent draft. The final greeting stays visible without replaying its animation.
+- Canceling a pending line removes its temporary instruction before saving resumes. Old selections and delayed replies cannot apply to a newer exchange.
+- A failed translation shows the original line. A failed custom portrait load releases its claim so you can retry.
+- Returning from Meet on arrival restores the portrait and active input. The Participants and Travel lists still use their Cancel rows and hide the debug X.
 
-- A separate **Participants** conversation button adds nearby visible NPCs and removes current participants, without requiring travel.
-- Check the NPCs who should stay or join, then apply the changes. Canceling the selection leaves the conversation unchanged.
-- Newcomers give a brief greeting. Departing NPCs give a farewell before leaving. These lines use each NPC's full native character and memory prompt through the existing dialogue model.
-- Read each line with **Continue**. Use **Interrupt** to stop remaining changes while reading, or **Cancel remaining changes** on the waiting screen.
-- Removing the active speaker transfers the conversation to someone remaining. Removing everyone ends the native dialogue after the last farewell.
-- Removed NPCs stop receiving future conversation turns; rejoining preserves what they actually heard and native cleanup runs once at dialogue end.
+## Performance and settings
 
-## Included
-
-- Bring intended NPCs to the destination and include them in the native multi-NPC conversation.
-- Travel with the current conversation group using the game's native list menu.
-- Browse all loaded named rooms grouped by property owner, including custom rooms.
-- Choose whether to meet on arrival and select exactly who joins.
-- Share tiles when a room has limited space or is already occupied. One valid tile can hold the group.
-- Configure automatic meetings and guest limits in a dark, resolution-aware settings window.
+- The room catalog indexes nearby plots. Placement scans each connected area once, and guest matching indexes names once per search.
+- Menu pages reuse their owner and NPC lists. The plugin rechecks selected characters before making changes.
+- You can adjust the amount of recent dialogue used for automatic invitations in Settings. The duration slider saves once per drag.
 
 ## Installation
 
@@ -39,9 +31,10 @@ Keep a single installed copy of `ArrivalMeetings.dll`, then restart the game.
 
 ## Validation
 
-Release build completed with no warnings or errors. All 162 automated checks
-passed, including travel, native menu flow, shared-tile placement, conversation
-membership, greetings/farewells, cancellation, and game API compatibility. Unity rendering and live
-dialogue behavior still need in-game testing.
+The release build completed without warnings or errors. All 206 automated checks passed.
+All 50 staged Unity checks passed, covering native menus, farewell dialogue, both travel paths,
+guest rejoining, portrait restoration and save locks. The session used fixed local replies
+and did not load a save.
+Live model interpretation and save/reload behavior remain unverified.
 
 Created by Saelac and ChatGPT.

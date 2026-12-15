@@ -19,7 +19,11 @@ internal sealed class TravelMenu
     private readonly int revision;
     private readonly Vector2Int origin;
     private readonly List<NeuralNPC> travelers;
-    private readonly List<TravelDestination> destinations;
+    private readonly Dictionary<string, TravelDestination[]> destinations;
+    private readonly string[] owners;
+    private readonly int roomCount;
+    private List<NeuralNPC> candidates = new();
+    private readonly NeuralNPC speaker = NeuralNPC.currentActiveDialogNeuralNPC;
     private readonly HashSet<NeuralNPC> selected = new();
     private readonly ListMenuChrome chrome = new();
     private TravelDestination? destination;
@@ -35,7 +39,9 @@ internal sealed class TravelMenu
         revision = MeetingController.ConversationRevision;
         origin = player.transform.GetVector2IntPosition();
         travelers = MeetingController.Participants();
-        destinations = locations;
+        roomCount = locations.Count;
+        destinations = locations.GroupBy(d => d.OwnerLabel).ToDictionary(g => g.Key, g => g.ToArray());
+        owners = destinations.Keys.OrderBy(label => label, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     internal static void Open()
@@ -59,15 +65,22 @@ internal sealed class TravelMenu
         }
     }
 
-    private bool Valid => active == this && MeetingController.WorldReady && revision == MeetingController.ConversationRevision &&
+    private bool Valid => active == this && ManualTravel.CanStart && speaker == NeuralNPC.currentActiveDialogNeuralNPC && revision == MeetingController.ConversationRevision &&
         box == DialogBox.Instance && player == Player.Instance && player.transform.GetVector2IntPosition() == origin &&
         travelers.SequenceEqual(MeetingController.Participants());
 
-    private ListUIItem_Generic Row(string label, Action? action = null, string detail = "") => new(label, null!, detail,
-        action == null ? null! : () =>
+    private int drawVersion;
+    private ListUIItem_Generic Row(string label, Action? action = null, string detail = "")
+    {
+        int version = drawVersion + 1;
+        return new(label, null!, detail, action == null ? null! : () =>
         {
-            if (!Valid) { if (active == this) Cancel(); return; }
-            try { action(); }
+            if (version != drawVersion || active != this) return;
+            try
+            {
+                if (!Valid) { Cancel(); return; }
+                action();
+            }
             catch (Exception ex)
             {
                 Plugin.Log.LogWarning("Conversation travel menu failed: " + ex);
@@ -75,11 +88,13 @@ internal sealed class TravelMenu
                 MeetingController.Notify("The travel menu closed after an error. The conversation is still available.");
             }
         });
+    }
 
     private void Draw(List<ListUIItem_Generic> rows)
     {
         if (!Valid) { if (active == this) Cancel(); return; }
         rows.Add(Row("Cancel travel / return to conversation", () => Cancel()));
+        drawVersion++;
         drawing = true;
         try { list.Draw(rows); chrome.HideDebugClose(list); list.Open(); }
         finally { drawing = false; }
@@ -93,11 +108,10 @@ internal sealed class TravelMenu
 
     private void ShowOwners()
     {
-        string[] owners = destinations.Select(d => d.OwnerLabel).Distinct().ToArray();
-        var rows = new List<ListUIItem_Generic> { Row("Travel — choose property owner", detail: destinations.Count + " named locations") };
+        var rows = new List<ListUIItem_Generic> { Row("Travel — choose property owner", detail: roomCount + " named locations") };
         foreach (string category in owners.Skip(ownerPage * PageSize).Take(PageSize))
             rows.Add(Row(category, () => { owner = category; locationPage = 0; ShowLocations(); },
-                destinations.Count(d => d.OwnerLabel == category) + " rooms / locations"));
+                destinations[category].Length + " rooms / locations"));
         if (owners.Length == 0) rows.Add(Row("No named locations are currently loaded."));
         Pages(rows, ownerPage, owners.Length, page => { ownerPage = page; ShowOwners(); });
         Draw(rows);
@@ -105,11 +119,11 @@ internal sealed class TravelMenu
 
     private void ShowLocations()
     {
-        var locations = destinations.Where(d => d.OwnerLabel == owner).ToArray();
+        var locations = destinations[owner];
         var rows = new List<ListUIItem_Generic> { Row("Property: " + owner, detail: "Choose a room or location") };
         foreach (TravelDestination room in locations.Skip(locationPage * PageSize).Take(PageSize))
             rows.Add(Row(room.Zone, () => { destination = room; selected.Clear(); meet = false; ShowMeetingChoice(); },
-                room.Zone == MapZone.GetPositionZoneName(origin) ? "Current location" : ""));
+                room.Contains(origin) ? "Current location" : ""));
         Pages(rows, locationPage, locations.Length, page => { locationPage = page; ShowLocations(); });
         rows.Add(Row("Back to property owners", ShowOwners));
         Draw(rows);
@@ -121,15 +135,20 @@ internal sealed class TravelMenu
         {
             Row("Destination: " + destination!.Zone, detail: "Meet anyone on arrival?"),
             Row("No — travel with the current conversation group", () => { meet = false; selected.Clear(); ShowReview(); }),
-            Row("Yes — choose who to meet", () => { meet = true; guestPage = 0; ShowGuests(); }),
+            Row("Yes — choose who to meet", () =>
+            {
+                meet = true;
+                guestPage = 0;
+                candidates = ManualTravel.GuestsFor(destination!);
+                selected.RemoveWhere(n => !candidates.Contains(n));
+                ShowGuests();
+            }),
             Row("Back to locations", ShowLocations)
         });
     }
 
     private void ShowGuests()
     {
-        List<NeuralNPC> candidates = ManualTravel.GuestsFor(destination!);
-        selected.RemoveWhere(n => !candidates.Contains(n));
         guestPage = Math.Min(guestPage, Math.Max(0, (candidates.Count - 1) / PageSize));
         var rows = new List<ListUIItem_Generic>
         {
@@ -138,7 +157,8 @@ internal sealed class TravelMenu
         };
         foreach (NeuralNPC npc in candidates.Skip(guestPage * PageSize).Take(PageSize))
         {
-            string where = MapZone.GetPositionZoneName(npc.transform.GetVector2IntPosition()) == destination.Zone ? "Already at destination" : "Bring to destination";
+            if (!ManualTravel.CanMeet(npc, destination)) { rows.Add(Row("Guest no longer available")); continue; }
+            string where = destination.Contains(npc.transform.GetVector2IntPosition()) ? "Already at destination" : "Bring to destination";
             rows.Add(Row((selected.Contains(npc) ? "[x] " : "[ ] ") + npc.GetFinalName(), () =>
             {
                 if (!selected.Remove(npc))
@@ -157,12 +177,20 @@ internal sealed class TravelMenu
 
     private void ShowReview(string error = "")
     {
+        if (meet && selected.Any(n => !ManualTravel.CanMeet(n, destination!)))
+        {
+            MeetingController.Notify("A selected guest is no longer available. Review your selection.");
+            candidates = ManualTravel.GuestsFor(destination!);
+            selected.RemoveWhere(n => !candidates.Contains(n));
+            ShowGuests();
+            return;
+        }
         var rows = new List<ListUIItem_Generic>
         {
             Row("Travel to " + destination!.Zone, detail: destination.OwnerLabel),
             Row("Travelers", detail: player.playerName + ", " + string.Join(", ", travelers.Select(n => n.GetFinalName()))),
             Row(meet ? "Meet on arrival: Yes" : "Meet on arrival: No", detail:
-                meet ? string.Join(", ", selected.Select(n => n.GetFinalName())) : "No guests will be added automatically"),
+                meet ? string.Join(", ", candidates.Where(selected.Contains).Select(n => n.GetFinalName())) : "No guests will be added automatically"),
             Row("Travel now", !meet || selected.Count > 0 ? Commit : null),
             Row("Change meeting selection", ShowMeetingChoice),
             Row("Change destination", ShowLocations)
@@ -171,14 +199,22 @@ internal sealed class TravelMenu
         Draw(rows);
     }
 
-    private async void Commit()
+    private void Commit()
     {
-        if (!ManualTravel.TryPlan(destination!, meet ? selected : Enumerable.Empty<NeuralNPC>(), out var plan, out string error))
+        if (!ManualTravel.TryPlan(destination!, meet ? candidates.Where(selected.Contains) : Enumerable.Empty<NeuralNPC>(), out var plan, out string error))
         { ShowReview(error); return; }
-        active = null; // Native Close now belongs to the committed operation; do not unlock dialogue early.
-        list.Close();
-        chrome.Restore();
-        try { await ManualTravel.Execute(plan!); }
+        Travel(plan!);
+    }
+
+    private async void Travel(TravelPlan plan)
+    {
+        active = null;
+        try
+        {
+            try { list.Close(); }
+            finally { chrome.Restore(); }
+            await ManualTravel.Execute(plan);
+        }
         catch (Exception ex) { Plugin.Log.LogWarning("Manual travel failed unexpectedly: " + ex); }
         finally
         {
@@ -192,8 +228,8 @@ internal sealed class TravelMenu
         TravelMenu? menu = active;
         if (menu == null) return;
         active = null;
-        if (closeList && menu.list != null) menu.list.Close();
-        menu.chrome.Restore();
+        try { if (closeList && menu.list != null) menu.list.Close(); }
+        finally { menu.chrome.Restore(); }
         if (restoreConversation && menu.revision == MeetingController.ConversationRevision && menu.box != null &&
             menu.box == DialogBox.Instance && menu.box.isOpen && !NeuralNPC.npcFunctionsBeingInvoked && !SaveUI.Instance.IsSavingBlocked())
             menu.box.SetTalkAllowedState(true);

@@ -1,4 +1,4 @@
-# Arrival Meetings 1.2.1
+# Arrival Meetings 1.2.2
 
 [Download the latest release](https://github.com/Silverpine-Modding/Silverpine-Saelac-ArrivalMeetings/releases/latest)
 
@@ -37,7 +37,8 @@ Each newcomer gives a short greeting through the game's dialogue generator,
 using their character and memory context. Each departing NPC gives a farewell
 while still in the conversation. These are normal NPC dialogue turns, with the
 native portrait, text formatting, animation and configured dialogue translation.
-Use the normal **Continue** control after reading each line before the next change.
+Use **Continue** after reading each line. Your unsent draft returns when you
+resume talking. If translation fails, the original line is shown.
 Removing everyone is labeled **Apply changes — end conversation**; the last
 farewell finishes before the game closes the dialogue.
 
@@ -86,7 +87,9 @@ native multi-NPC conversation. This does not assign them a permanent residence.
 
 Destinations come from the live registry of **all loaded named map zones**, with
 no faction filter; custom/constructed rooms are included. Ownership comes from
-the property's actual `Plot` bounds and owner records, never from guessing names:
+the property's actual `Plot` bounds and owner records. If Named NPC Property is
+installed, its assigned owners and transfers take precedence on managed tiles.
+Holding a key alone does not transfer a managed property.
 
 - NPC-owned rooms are grouped by the owner's current name.
 - Shared owners are grouped together.
@@ -100,7 +103,9 @@ ownership areas can appear in more than one category, with each entry targeting
 only the tiles in that ownership area. Room names describe named floor zones;
 they do not infer unnamed rooms from walls. Outdoor terrain without a named
 map zone and unloaded dungeon/instance maps are not fabricated as destinations.
-The list refreshes each time Travel opens.
+The list refreshes each time Travel opens. The selected property's tiles also
+determine whether a guest is already at the destination. You can select a
+meeting even if you are already standing on the destination tile.
 
 Travel places the player, traveling NPCs, and guests in one connected area of
 the selected room. Characters use separate tiles when available and share tiles
@@ -127,7 +132,8 @@ If the conversation is waiting for an NPC's automatic turn, use the game's
 **Interrupt** action to return to player input before selecting guests.
 
 Settings are available from **Modding Tools > Arrival Meetings** on the main menu
-and **Inventory > Mods > Arrival Meetings** in game. Settings save immediately.
+and **Inventory > Mods > Arrival Meetings** in game. The duration slider saves
+when you release it. Other settings save on each change.
 The settings window scales with the current screen resolution, including changes
 while it is open, using the shared Modding Tools scaling used by Adaptive LLM
 Context and Vendor Inventory Manager. Larger text and controls sit on an opaque
@@ -141,8 +147,9 @@ of the always-visible Close button.
 - Up to **3 guests per arrival**, including manual additions.
 - Intent detection reads up to **12 recent dialogue entries** from the current
   conversation and checks up to 24 named candidates in one model request.
-- Full names and unambiguous first names work. Role descriptions and pronouns
-  alone do not select automatic targets; use the manual picker for those.
+- Use a full name or an unambiguous first name. Duplicate names, including
+  names shared with the player, require manual selection. Role descriptions
+  and pronouns alone do not trigger invitations.
 - The model is asked to exclude incidental mentions, negated plans, people left
   behind, building-owner names, and meetings planned for later or elsewhere.
   Ambiguous or malformed responses add nobody. Intent quality still depends on
@@ -180,9 +187,9 @@ candidates exist. Setting `AutomaticMeetings = false` removes that request.
 
 Requires BepInEx 5, Silverpine 1.7.3, and
 [**Modding Tools 1.9.3 or newer**](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases)
-(developed against installed 1.10.2).
+(tested with 1.15.0).
 
-Download `ArrivalMeetings-1.2.1.zip` from the release page, close Silverpine, and
+Download `ArrivalMeetings-1.2.2.zip` from the release page, close Silverpine, and
 extract its `ArrivalMeetings` folder into `BepInEx/plugins/`. Alternatively, place
 the standalone `ArrivalMeetings.dll` and this README under:
 
@@ -192,7 +199,7 @@ BepInEx/plugins/ArrivalMeetings/
 
 Keep the single existing Modding Tools installation. This release does not
 bundle another framework DLL, game DLL, or BepInEx DLL. Start/restart Silverpine
-to load the plugin. Its BepInEx log entry is **Arrival Meetings 1.2.1 loaded**.
+to load the plugin. Its BepInEx log entry is **Arrival Meetings 1.2.2 loaded**.
 
 Configuration is created on first startup at:
 
@@ -220,7 +227,8 @@ dotnet 'Plugin Development/ArrivalMeetings/Tests/bin/Release/net9.0/ArrivalMeeti
 ```
 
 For a standalone GitHub checkout, run these commands from its root with your
-own Silverpine installation path (.NET SDK 9 is required for the test harness):
+own Silverpine installation path. The test harness targets .NET 9 and builds
+with SDK 9 or 10 when the .NET 9 targeting pack and runtime are installed.
 
 ```powershell
 dotnet build ArrivalMeetings.csproj -c Release -p:SilverpineGameDir="C:\path\to\Silverpine"
@@ -244,7 +252,17 @@ stale callbacks, mid-fade changes, and party rollback.
 Participant checks cover nearby visibility, active-speaker removal, final-NPC
 cleanup, rejoining, private history, native menu lifecycle, generated greetings
 and farewells, model failure, cancellation, and stale model responses.
-They do not run Unity rendering or a live dialogue model.
+The harness uses fixed replies and simulated controls. To measure the location
+catalog, placement and candidate search, run the following from the repository
+root after building the tests.
+
+```powershell
+dotnet Tests/bin/Release/net9.0/ArrivalMeetings.Tests.dll --benchmark
+```
+
+The benchmark reports the median of seven warmed runs and the managed bytes
+allocated on the calling thread for that run. It uses synthetic worlds and
+excludes Unity rendering, file access and model latency.
 
 ### In-game smoke check
 

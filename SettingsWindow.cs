@@ -1,3 +1,4 @@
+using BepInEx.Configuration;
 using Silverpine.ModdingTools;
 using UnityEngine;
 
@@ -13,6 +14,7 @@ public sealed class SettingsWindow : ModToolBehaviour
 
     private Rect window;
     private Vector2 scroll;
+    private int duration;
     private GUIStyle? windowStyle, labelStyle, noteStyle, toggleStyle, buttonStyle;
 
     internal static void Open(ModToolSession session)
@@ -20,6 +22,7 @@ public sealed class SettingsWindow : ModToolBehaviour
         var root = new GameObject("Arrival Meetings Settings");
         var view = root.AddComponent<SettingsWindow>();
         view.AttachSession(session);
+        view.duration = Plugin.StayTurns.Value;
         view.window = new Rect((DesignWidth - WindowWidth) / 2f, (DesignHeight - WindowHeight) / 2f,
             WindowWidth, WindowHeight);
     }
@@ -84,6 +87,21 @@ public sealed class SettingsWindow : ModToolBehaviour
         labelStyle.normal.textColor = Color.white;
     }
 
+    private void Toggle(ConfigEntry<bool> setting, string label)
+    {
+        bool value = GUILayout.Toggle(setting.Value, label, toggleStyle!, GUILayout.MinHeight(56));
+        if (value != setting.Value) setting.Value = value;
+    }
+
+    private void Stepper(ConfigEntry<int> setting, string label, int min, int max)
+    {
+        GUILayout.BeginHorizontal();
+        GUILayout.Label(label + setting.Value, labelStyle!);
+        if (GUILayout.Button("−", buttonStyle!, GUILayout.Width(64), GUILayout.Height(48)) && setting.Value > min) setting.Value--;
+        if (GUILayout.Button("+", buttonStyle!, GUILayout.Width(64), GUILayout.Height(48)) && setting.Value < max) setting.Value++;
+        GUILayout.EndHorizontal();
+    }
+
     private void Draw(int id)
     {
         // Restore the ordinary control tint inside the dark window.
@@ -92,20 +110,19 @@ public sealed class SettingsWindow : ModToolBehaviour
         GUILayout.Label("When a dialogue game action moves you to another room, intended meeting targets can join the conversation.",
             labelStyle!);
         GUILayout.Space(20);
-        Plugin.EnabledSetting.Value = GUILayout.Toggle(Plugin.EnabledSetting.Value, "Enable arrival meetings", toggleStyle!, GUILayout.MinHeight(52));
-        Plugin.Automatic.Value = GUILayout.Toggle(Plugin.Automatic.Value, "Automatically add targets confirmed by the dialogue model", toggleStyle!, GUILayout.MinHeight(64));
-        Plugin.BringAbsent.Value = GUILayout.Toggle(Plugin.BringAbsent.Value, "Bring intended NPCs from elsewhere in the loaded world", toggleStyle!, GUILayout.MinHeight(64));
+        Toggle(Plugin.EnabledSetting, "Enable travel, participants and arrival meetings");
+        Toggle(Plugin.Automatic, "Automatically add targets confirmed by the dialogue model");
+        Toggle(Plugin.BringAbsent, "Bring intended NPCs from elsewhere in the loaded world");
         GUILayout.Space(18);
-        GUILayout.BeginHorizontal();
-        GUILayout.Label("Guests per arrival: " + Plugin.MaxGuests.Value, labelStyle!);
-        if (GUILayout.Button("−", buttonStyle!, GUILayout.Width(64), GUILayout.Height(48))) Plugin.MaxGuests.Value = Mathf.Max(1, Plugin.MaxGuests.Value - 1);
-        if (GUILayout.Button("+", buttonStyle!, GUILayout.Width(64), GUILayout.Height(48))) Plugin.MaxGuests.Value = Mathf.Min(8, Plugin.MaxGuests.Value + 1);
-        GUILayout.EndHorizontal();
+        Stepper(Plugin.MaxGuests, "Guests per arrival: ", 1, 8);
+        Stepper(Plugin.HistoryLength, "Recent dialogue entries for intent checks: ", 4, 30);
         GUILayout.Space(18);
-        GUILayout.Label("Meeting routine duration: " + Plugin.StayTurns.Value + " turns", labelStyle!);
-        Plugin.StayTurns.Value = Mathf.RoundToInt(GUILayout.HorizontalSlider(Plugin.StayTurns.Value, 1, 120, GUILayout.Height(30)));
+        GUILayout.Label("Meeting routine duration: " + duration + " turns", labelStyle!);
+        duration = Mathf.RoundToInt(GUILayout.HorizontalSlider(duration, 1, 120, GUILayout.Height(30)));
+        // BepInEx writes the config file synchronously. Save once after the drag.
+        if (GUIUtility.hotControl == 0 && Plugin.StayTurns.Value != duration) Plugin.StayTurns.Value = duration;
         GUILayout.Space(20);
-        GUILayout.Label("In conversation actions, choose Travel to select a property owner, room, and optional meeting guests. After arriving, Meet on arrival lets you add more guests. Existing conversation history is preserved.",
+        GUILayout.Label("Choose Participants to invite nearby NPCs or let someone leave. Travel lets you choose a property, room and optional guests. Use Meet on arrival to add more guests after you arrive.",
             noteStyle!);
         GUILayout.Space(16);
         GUILayout.Label(MeetingController.LastStatus, noteStyle!);

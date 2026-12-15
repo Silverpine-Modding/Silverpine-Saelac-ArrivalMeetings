@@ -16,7 +16,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "Saelac.Silverpine.ArrivalMeetings";
     public const string PluginName = "Arrival Meetings";
-    public const string PluginVersion = "1.2.1";
+    public const string PluginVersion = "1.2.2";
     internal static ManualLogSource Log = null!;
     internal static ConfigEntry<bool> EnabledSetting = null!, Automatic = null!, BringAbsent = null!;
     internal static ConfigEntry<int> MaxGuests = null!, HistoryLength = null!, StayTurns = null!;
@@ -24,7 +24,7 @@ public sealed class Plugin : BaseUnityPlugin
     private void Awake()
     {
         Log = Logger;
-        EnabledSetting = Config.Bind("General", "Enabled", true, "Enable conversation travel and meetings after location changes.");
+        EnabledSetting = Config.Bind("General", "Enabled", true, "Enable conversation travel, participant changes and arrival meetings.");
         Automatic = Config.Bind("General", "AutomaticMeetings", true, "Use the current dialogue model to confirm named meeting targets and add them automatically on arrival.");
         BringAbsent = Config.Bind("General", "BringAbsentNPCs", true, "Allow intended meeting targets to be moved from elsewhere in the loaded world.");
         MaxGuests = Config.Bind("General", "MaxGuestsPerArrival", 3, new ConfigDescription("Maximum NPCs added at one arrival, including manual additions.", new AcceptableValueRange<int>(1, 8)));
@@ -98,9 +98,7 @@ internal static class ConversationBoundaryPatch
 [HarmonyPatch(typeof(DialogBox), nameof(DialogBox.DisplayText))]
 internal static class DisplaySnapshotPatch
 {
-    private static void Postfix(DialogBox __instance, string text, Action<string> inputCallback,
-        List<UpperButtonOption> upperButtonOptions, Action finishedAnimatingCallback) =>
-        MeetingPicker.Remember(__instance, text, inputCallback, upperButtonOptions, finishedAnimatingCallback);
+    private static void Postfix(DialogBox __instance, string text) => MeetingPicker.Remember(__instance, text);
 }
 
 // A single-NPC display may still hold its original callback after conversion to a group.
@@ -115,6 +113,12 @@ internal static class ConvertedInputPatch
     }
 }
 
+[HarmonyPatch(typeof(DialogBox), nameof(DialogBox.StartContinueOnlyMode))]
+internal static class ContinueStatePatch
+{
+    private static void Postfix(DialogBox __instance) => MeetingPicker.SetContinuing(__instance);
+}
+
 [HarmonyPatch(typeof(DialogBox), nameof(DialogBox.SetTalkAllowedState))]
 internal static class ArrivalReadyPatch
 {
@@ -124,7 +128,7 @@ internal static class ArrivalReadyPatch
         MeetingController.RefreshPending = false;
         // A later native action may already be generating new text. Its DisplayText will draw our action.
         if (SaveUI.Instance != null && SaveUI.Instance.IsSavingBlocked()) return;
-        try { MeetingPicker.Restore(); }
+        try { MeetingPicker.RefreshActions(); }
         catch (Exception ex) { Plugin.Log.LogWarning("Could not refresh arrival actions: " + ex); }
     }
 }
